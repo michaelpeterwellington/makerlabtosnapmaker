@@ -141,6 +141,28 @@ class LocalApiTest {
             Obj(extruder = 1, size = listOf(50.0, 20.0, 10.0), offset = 20.0 to -200.0)),
         plates = listOf(listOf(1), listOf(2, 3), listOf(4)))
 
+    @Test fun largeProjectEstimatesOnePlateAtATime() = runBlocking {
+        // Force the large-project path: each plate cut out and sliced alone, no all-on-one-bed estimate.
+        val s = LocalFixtures.store(tmp.newFolder(), config = LocalConfig(estimateMaxMeshBytes = 0)).also { stores += it }
+        val svc = LocalSliceService(s)
+        val id = svc.post(skadisLike()).id
+        svc.store.waitFor(id, Job.NEEDS_INPUT)
+        var q = svc.getJob(id).questions[0]
+        withTimeout(20_000) { while (q.estimates!!.state == "pending") { delay(50); q = svc.getJob(id).questions[0] } }
+        assertEquals("ready", q.estimates!!.state)
+        assertEquals(setOf("1", "2", "3"), q.estimates!!.plates.keys)
+        assertNull(q.estimates!!.combined)
+        assertTrue(svc.log(id).contains("one plate at a time"))
+    }
+
+    @Test fun analysisIsCachedNextToTheFile() {
+        val src = make3mf(f("cached.3mf"), colours = listOf("#000000"), objects = listOf(Obj()))
+        val a = ThreeMfProject.analyseCached(src, "First")
+        assertTrue(File(tmp.root, ".cached.3mf.analysis.json").isFile)
+        val b = ThreeMfProject.analyseCached(src, "Second")
+        assertEquals(a.copy(name = "Second"), b)
+    }
+
     @Test fun multiPlateChooseQuestion() = runBlocking {
         val svc = service()
         val id = svc.post(skadisLike()).id

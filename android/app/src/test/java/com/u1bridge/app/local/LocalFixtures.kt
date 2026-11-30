@@ -159,8 +159,9 @@ object LocalFixtures {
         return path
     }
 
-    fun store(root: File, engine: SlicerEngine = FakeSlicerEngine(delayMs = 0), clock: () -> Long = System::currentTimeMillis) =
-        LocalJobStore(root, profiles, { engine }, ImageIoPngCodec, clock = clock)
+    fun store(root: File, engine: SlicerEngine = FakeSlicerEngine(delayMs = 0), clock: () -> Long = System::currentTimeMillis,
+              config: LocalConfig = LocalConfig()) =
+        LocalJobStore(root, profiles, { engine }, ImageIoPngCodec, config = config, clock = clock)
 
     /** conftest's wait(): poll until the job reaches one of [states]. */
     suspend fun LocalJobStore.waitFor(id: String, vararg states: String, timeoutMs: Long = 20_000): Job = withTimeout(timeoutMs) {

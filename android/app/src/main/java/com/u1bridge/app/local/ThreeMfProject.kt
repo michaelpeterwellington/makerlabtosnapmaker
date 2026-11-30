@@ -21,6 +21,7 @@ data class PlateEntry(
     val settings: Map<String, String>,
 )
 
+@kotlinx.serialization.Serializable
 data class PlateDetail(
     val plate: Int,
     val objects: List<String>,
@@ -32,6 +33,7 @@ data class PlateDetail(
 )
 
 /** Port of threemf.Analysis. */
+@kotlinx.serialization.Serializable
 data class ProjectAnalysis(
     val name: String,
     val plates: Int,
@@ -68,6 +70,26 @@ data class ProjectAnalysis(
 
 /** Port of backend/app/threemf.py: palette, plates, filaments actually used, footprint. */
 object ThreeMfProject {
+    @kotlinx.serialization.Serializable
+    private data class CachedAnalysis(val key: String, val analysis: ProjectAnalysis)
+
+    /**
+     * [analyse], remembered next to the file (".<name>.analysis.json") and reused while the file's
+     * size and modification time are unchanged. Big projects take ~20 s to analyse on a phone; this
+     * keeps an app restart from paying that again for every unfinished job.
+     */
+    fun analyseCached(file: File, fallbackName: String): ProjectAnalysis {
+        val cache = File(file.parentFile, ".${file.name}.analysis.json")
+        val key = "v1:${file.length()}:${file.lastModified()}"
+        runCatching {
+            val c = AppJson.decodeFromString(CachedAnalysis.serializer(), cache.readText())
+            if (c.key == key) return c.analysis.copy(name = fallbackName)
+        }
+        val a = analyse(file, fallbackName)
+        runCatching { cache.writeText(AppJson.encodeToString(CachedAnalysis.serializer(), CachedAnalysis(key, a))) }
+        return a
+    }
+
     val IDENT = doubleArrayOf(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0)
 
     /** Creator settings carried into the U1 process profile (decision: keep the creator's settings). */
@@ -258,18 +280,64 @@ object ThreeMfProject {
         val objExt = if (ms.isNotEmpty()) objectExtruders(ms) else emptyMap()
         val objs = objectFiles(modelXml)
 
+        // One pass per mesh file: painted colours, triangle counts and the bounding box of every placed
+        // object (build item), so plate and overall sizes don't re-read and re-parse the meshes.
+        val items = buildItems(modelXml)
+        val uses = LinkedHashMap<String, MutableList<Triple<Int, DoubleArray, DoubleArray>>>()
+        for ((idx, item) in items.withIndex()) {
+            for ((path, ct) in objs[item.first].orEmpty()) {
+                uses.getOrPut(path.substringBefore('#').trimStart('/')) { mutableListOf() }.add(Triple(idx, ct, item.second))
+            }
+        }
+        val boxes = Array(items.size) { doubleArrayOf(Double.MAX_VALUE, -Double.MAX_VALUE, Double.MAX_VALUE, -Double.MAX_VALUE, Double.MAX_VALUE, -Double.MAX_VALUE) }
+        val boxed = BooleanArray(items.size)
         val paintByFile = HashMap<String, Set<Int>>()
         val fullyPainted = HashSet<String>()
-        for (n in names) {
-            if (!(n.startsWith("3D/") && n.endsWith(".model"))) continue
+        val meshFiles = LinkedHashSet<String>()
+        for (n in names) if (n.startsWith("3D/") && n.endsWith(".model")) meshFiles.add(n)
+        meshFiles.addAll(uses.keys.filter { it in names })
+        val t1 = DoubleArray(3); val t2 = DoubleArray(3)
+        for (n in meshFiles) {
             val data = z.read(n)
-            val found = XmlBytes.paintValues(data)
-            if (found.isEmpty()) continue
-            val st = HashSet<Int>()
-            for (f in found) st.addAll(Paint.states(f))
-            paintByFile[n] = st - 0
-            val tris = XmlBytes.countTriangles(data)
-            if (tris != 0 && found.size == tris && 0 !in st) fullyPainted.add(n)
+            if (n.startsWith("3D/") && n.endsWith(".model")) {
+                var found = 0
+                val st = HashSet<Int>()
+                XmlBytes.paintMatches(data) { m -> found++; Paint.addStates(data, m.start, m.end, st) }
+                if (found > 0) {
+                    paintByFile[n] = st - 0
+                    val tris = XmlBytes.countTriangles(data)
+                    if (tris != 0 && found == tris && 0 !in st) fullyPainted.add(n)
+                }
+            }
+            val u = uses[n] ?: continue
+            val v = XmlBytes.vertices(data)
+            for ((idx, ct, it) in u) {
+                val b = boxes[idx]
+                var i = 0
+                while (i < v.size) {
+                    affine(ct, v[i], v[i + 1], v[i + 2], t1)
+                    affine(it, t1[0], t1[1], t1[2], t2)
+                    if (t2[0] < b[0]) b[0] = t2[0]; if (t2[0] > b[1]) b[1] = t2[0]
+                    if (t2[1] < b[2]) b[2] = t2[1]; if (t2[1] > b[3]) b[3] = t2[1]
+                    if (t2[2] < b[4]) b[4] = t2[2]; if (t2[2] > b[5]) b[5] = t2[2]
+                    boxed[idx] = true
+                    i += 3
+                }
+            }
+        }
+        // (xmin, xmax, ymin, ymax, zmin, zmax) over the build items of [only] (all when null), as footprint().
+        fun footprintOf(only: Set<String>?): DoubleArray {
+            val b = doubleArrayOf(Double.MAX_VALUE, -Double.MAX_VALUE, Double.MAX_VALUE, -Double.MAX_VALUE, Double.MAX_VALUE, -Double.MAX_VALUE)
+            var any = false
+            for ((idx, item) in items.withIndex()) {
+                if (!boxed[idx] || (only != null && item.first !in only)) continue
+                any = true
+                val x = boxes[idx]
+                if (x[0] < b[0]) b[0] = x[0]; if (x[1] > b[1]) b[1] = x[1]
+                if (x[2] < b[2]) b[2] = x[2]; if (x[3] > b[3]) b[3] = x[3]
+                if (x[4] < b[4]) b[4] = x[4]; if (x[5] > b[5]) b[5] = x[5]
+            }
+            return if (any) b else DoubleArray(6)
         }
 
         fun usedFor(oids: List<String>): List<Int> {
@@ -288,7 +356,7 @@ object ThreeMfProject {
         val details = mutableListOf<PlateDetail>()
         if (entries.size > 1) {
             for (e in entries) {
-                val f = footprint(z, modelXml, e.objects.toSet())
+                val f = footprintOf(e.objects.toSet())
                 details.add(PlateDetail(
                     e.plate, e.objects, e.instances, e.settings,
                     e.objects.map { o -> objNames[o] ?: "object $o" }, usedFor(e.objects),
@@ -298,7 +366,7 @@ object ThreeMfProject {
         }
         val used = usedFor(entries[0].objects).toSet()
 
-        val fp = footprint(z, modelXml)
+        val fp = footprintOf(null)
         val area: List<JsonElement?> = (proj["printable_area"] as? JsonArray)?.takeIf { it.isNotEmpty() }
             ?: listOf(JsonPrimitive("0x0"), JsonPrimitive("256x256"))
         val centre = try {

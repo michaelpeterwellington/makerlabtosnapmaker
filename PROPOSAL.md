@@ -767,7 +767,7 @@ These touch the printer, so only with your explicit go-ahead in that session; I 
 
 ---
 
-## 7. Build status (2026-11-29)
+## 7. Build status (updated 2026-11-30)
 
 Everything in Phases 1, 3 and 4 is built. Phase 2 (first real print) and the device side of
 Phase 3 (Tailscale on the printer) wait for the printer. Start with [`docs/SETUP.md`](docs/SETUP.md).
@@ -781,7 +781,7 @@ Phase 3 (Tailscale on the printer) wait for the printer. Start with [`docs/SETUP
 | CLI stand-in for the app, regression runner | `tools/` | Full flow against the fake U1 (`--send --start`); regression over 5 files |
 | Setup, deploy, arrival tests, Tailscale policy | `docs/` | Written; Railway and Tailscale steps not run (your accounts) |
 | **Phone slicing engine** (Snapmaker Orca 2.4.2 for Android) | `engine/` | Six golden backend jobs sliced on an arm64 emulator and compared layer by layer with the desktop G-code (§1.7); patches re-apply to a pristine checkout and reproduce the build tree exactly |
-| **On-phone pipeline** (Kotlin port of the backend) | `android/.../local/` | 104 app tests; outputs compared with the Python on the real models. In the emulator with no backend (0 requests): Snoopy → colour question → sliced on the phone (4h 01m, 66 g, as the backend) → uploaded to the fake U1 → `start_local_print` with the toolhead map → printing; Village sliced in-app in 27 s; Skadis chooser with on-phone estimates matching the backend's (7h 07m / 287 g; 9h 37m / 329 g / 501 changes) |
+| **On-phone pipeline** (Kotlin port of the backend) | `android/.../local/` | 112 app tests; outputs compared with the Python on the real models. In the emulator with no backend (0 requests): Snoopy → colour question → sliced on the phone (4h 01m, 66 g, as the backend) → uploaded to the fake U1 → `start_local_print` with the toolhead map → printing; Village sliced in-app in 27 s; Skadis chooser with on-phone estimates matching the backend's (7h 07m / 287 g; 9h 37m / 329 g / 501 changes) |
 
 **Changes made during the build** (beyond §2):
 - **Creator settings are carried over and checked.** Bambu writes some values the fork rejects
@@ -796,6 +796,28 @@ Phase 3 (Tailscale on the printer) wait for the printer. Start with [`docs/SETUP
   backend restart never loses a print that's ready.
 - **Previews are cropped to the model.** Bambu plate images show the whole plate, which made the
   model tiny on the U1 screen.
+- **The flush matrix comes from the toolhead colours** (found on the phone, affects the server
+  too). The slicer CLI only rebuilds `flush_volumes_matrix` when `--filament-colour` is passed;
+  otherwise it uses the project's own matrix, which can be smaller than the four toolheads (2×2 for
+  a two-colour model) and isn't remapped. That read past the end of the matrix: PocketPal crashed in
+  `ToolOrdering` on the phone and got wrong purge volumes on the server. Both now pass the four
+  toolhead colours.
+- **Phone slicing runs in a foreground service with real progress.** The engine prints
+  plate and percent lines; the app shows preparing (0–15 %), slicing (15–96 %) and preview steps,
+  and slicing carries on with the app in the background.
+- **Preparing big painted models is fast on the phone.** The Grinch (3.7 million painted
+  triangles) took about 9 minutes to prepare on a Pixel; now about 5 seconds. The cause was
+  millions of tiny writes into the zip stream, each of which Android's JNI layer turned into a copy
+  of the whole 100 MB mesh; a 1 MB buffer fixed it. Plate selection also drops the meshes of
+  plates you didn't choose. Reading a project reads each mesh file once (Grinch: 2.6 s → 0.8 s on a
+  computer), with results checked identical to the old path.
+- **Big projects are estimated a plate at a time** (over 150 MB of mesh) so the phone doesn't
+  run out of memory; analysis and estimates are cached, so reopening a job is instant.
+- **Release builds** are signed with the local debug key so they install over debug builds.
+- **Snapmaker's profiles are not in the repo** (it's public, and Snapmaker's licence for them
+  isn't clear). `engine/scripts/fetch_profiles.sh` downloads the official Snapmaker Orca 2.4.2
+  AppImage (pinned SHA-256) and extracts them into the app's assets; the build stops with that
+  instruction if they're missing.
 - **Print-finished alerts come from the app.** It watches the print with a foreground service. The
   Extended Firmware's pushraker can do it from the printer too, but only in its development builds.
 
@@ -807,10 +829,9 @@ Phase 3 (Tailscale on the printer) wait for the printer. Start with [`docs/SETUP
    screen (`docs/ARRIVAL-TESTS.md`, P1–P5).
 3. Tailscale on phone and printer (`docs/SETUP.md` §7). The Railway deploy is now optional.
 4. A real phone: long uploads and prints with the app in the background (Doze), and "Start
-   immediately"; slicing speed and memory on your actual phone (the emulator ran with 6 GB).
-5. Slicing on the phone has no foreground service yet: if you leave the app mid-slice, Android may
-   stop it, and the job restarts from analysis next time (estimates are also recomputed after a
-   restart). Worth adding before daily use.
+   immediately". Slicing on a Pixel is **verified**: PocketPal all on one bed (1h 27m, 23 g, 16/16
+   parts, same as the server) and Grinch plate 2 (2h 58m, 24.2 g), including leaving the app
+   mid-slice.
 
 ---
 

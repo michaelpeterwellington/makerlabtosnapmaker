@@ -15,6 +15,6 @@ data class LocalConfig(
     val machinePreset: String = "Snapmaker U1 (0.4 nozzle)",
     val nozzleMm: Double = 0.4,
     val bedType: String = "Textured PEI Plate",
-    // Projects whose meshes unpack to more than this skip the plate time estimates (phone only).
+    // Projects whose meshes unpack to more than this get plate estimates one plate at a time (phone only).
     val estimateMaxMeshBytes: Long = 150_000_000L,
 )

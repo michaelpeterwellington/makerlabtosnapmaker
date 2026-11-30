@@ -153,7 +153,8 @@ class LocalJobStore(
         var restored = false
         var deleted = false
         val tasks = mutableListOf<kotlinx.coroutines.Job>()
-        var estimateTask: kotlinx.coroutines.Job? = null   // background plate estimates, cancelled once you choose
+        var estimateTask: kotlinx.coroutines.Job? = null
+        var priorEstimates: Estimates? = null      // finished plate estimates from before an app restart   // background plate estimates, cancelled once you choose
 
         // Progress of the current slice (not persisted; cleared when the state changes).
         @Volatile var progress: Int? = null
@@ -316,8 +317,11 @@ class LocalJobStore(
     private fun deleteJob(job: LJob) {
         jobs.remove(job.id)
         job.deleted = true
-        job.tasks.forEach { it.cancel() }
-        scope.launch(io) { job.dir.deleteRecursively() }
+        val tasks = job.tasks.toList()
+        tasks.forEach { it.cancel() }
+        // Wait for the job's work to stop (a running analysis finishes its file read and may write its
+        // cache file) before removing the folder, so nothing is left behind.
+        scope.launch(io) { tasks.forEach { runCatching { it.join() } }; job.dir.deleteRecursively() }
     }
 
     // --- pipeline -----------------------------------------------------------------------------------
@@ -326,7 +330,7 @@ class LocalJobStore(
 
     private suspend fun analyseNow(job: LJob) {
         val a = try {
-            withContext(io) { ThreeMfProject.analyse(File(job.dir, "input.3mf"), job.name) }
+            withContext(io) { ThreeMfProject.analyseCached(File(job.dir, "input.3mf"), job.name) }
         } catch (e: NotAProject) {
             job.error = JobError("not_a_project", e.message ?: "", "")
             job.touch(Job.REJECTED)
@@ -349,10 +353,14 @@ class LocalJobStore(
                 select(job)
                 return
             }
-            job.questions = listOf(chooseQuestion(job))
+            val prior = job.priorEstimates?.takeIf { it.state != "pending" }
+            job.priorEstimates = null
+            job.questions = listOf(chooseQuestion(job).let { q -> if (prior != null) q.copy(estimates = prior) else q })
             job.touch(Job.NEEDS_INPUT)
-            notify(job)
-            job.tasks += scope.launch { estimate(job) }.also { job.estimateTask = it }
+            if (prior == null) {
+                notify(job)
+                job.tasks += scope.launch { estimate(job) }.also { job.estimateTask = it }
+            }
             return
         }
         job.analysisObj = a
@@ -363,7 +371,7 @@ class LocalJobStore(
     /** For a job reloaded after a restart: the analysis of the original project, made on demand. */
     private suspend fun ensureFull(job: LJob): ProjectAnalysis? {
         if (job.full == null && job.restored) {
-            job.full = runCatching { withContext(io) { ThreeMfProject.analyse(File(job.dir, "input.3mf"), job.name) } }.getOrNull()
+            job.full = runCatching { withContext(io) { ThreeMfProject.analyseCached(File(job.dir, "input.3mf"), job.name) } }.getOrNull()
         }
         return job.full
     }
@@ -404,8 +412,17 @@ class LocalJobStore(
         val sel = File(job.dir, "selected_" + plates.joinToString("_") + ".3mf")
         val (selected, a) = try {
             withContext(io) {
-                val r = Preprocess.selectPlates(File(job.dir, "input.3mf"), sel, plates, full.printableAreaCentre)
-                r to ThreeMfProject.analyse(sel, job.name)
+                // Reuse the plate file from before an app restart (written via a temp file, so if it
+                // exists it is complete); the part count was saved with the job.
+                val known = job.expectedParts
+                val r = if (sel.isFile && known != null) known to listOf("selected plate(s) ${Py.list(plates)} (reused)")
+                else {
+                    val tmp = File(job.dir, sel.name + ".part")
+                    val res = Preprocess.selectPlates(File(job.dir, "input.3mf"), tmp, plates, full.printableAreaCentre)
+                    if (!tmp.renameTo(sel)) throw java.io.IOException("couldn't save ${sel.name}")
+                    res
+                }
+                r to ThreeMfProject.analyseCached(sel, job.name)
             }
         } catch (e: CancellationException) {
             throw e
@@ -432,18 +449,15 @@ class LocalJobStore(
 
     private suspend fun estimateNow(job: LJob) {
         val q = job.questions.firstOrNull { it.kind == Question.CHOOSE_PLATES } ?: return
-        // Estimating pre-processes and slices the whole project; for very large projects that takes
-        // minutes on a phone, so skip it and work out times after the choice instead.
+        // Normally one slicer run over the whole project. Very large projects (hundreds of MB of meshes)
+        // instead get each plate cut out on its own and sliced one at a time, so times appear plate by
+        // plate; the all-on-one-bed estimate is skipped for them (it would need every mesh at once).
         val meshBytes = withContext(io) {
             runCatching { Zip(File(job.dir, "input.3mf")).use { z -> z.entries.filter { it.name.startsWith("3D/") }.sumOf { maxOf(0L, it.size) } } }
                 .getOrDefault(0L)
         }
-        if (meshBytes > config.estimateMaxMeshBytes) {
-            updateEstimates(job) { it.copy(state = "failed", reason = "This project is large, so print times are worked out after you choose.") }
-            job.log("estimates skipped: ${meshBytes / 1_000_000} MB of meshes")
-            job.touch()
-            return
-        }
+        val big = meshBytes > config.estimateMaxMeshBytes
+        if (big) job.log("estimates: large project (${meshBytes / 1_000_000} MB of meshes), one plate at a time")
         fun stillChoosing() = !job.deleted && job.state == Job.NEEDS_INPUT && job.questions.any { it.kind == Question.CHOOSE_PLATES }
         try {
             val full = job.full!!
@@ -465,13 +479,25 @@ class LocalJobStore(
             if (!stillChoosing()) return
             val input = File(job.dir, "input.3mf")
             val allPlates = full.plateDetails.map { it.plate }
-            val res = runEstimate(job, input, File(estDir, "separate"), mapping, heads, arrange = false, plates = allPlates)
-            for (p in full.plateDetails) {
-                val r = res[p.plate] ?: continue
-                updateEstimates(job) { it.copy(plates = it.plates + (p.plate.toString() to r)) }
+            if (big) {
+                for (p in full.plateDetails) {
+                    if (!stillChoosing()) return
+                    val sel = File(estDir, "plate_${p.plate}.3mf")
+                    withContext(io) { estDir.mkdirs(); Preprocess.selectPlates(input, sel, listOf(p.plate), full.printableAreaCentre) }
+                    val r = runEstimate(job, sel, File(estDir, "p${p.plate}"), mapping, heads, arrange = false,
+                        plates = listOf(1), expected = mapOf(1 to p.instances))[1]
+                    withContext(io) { sel.delete() }
+                    if (r != null) { updateEstimates(job) { it.copy(plates = it.plates + (p.plate.toString() to r)) }; job.touch() }
+                }
+            } else {
+                val res = runEstimate(job, input, File(estDir, "separate"), mapping, heads, arrange = false, plates = allPlates)
+                for (p in full.plateDetails) {
+                    val r = res[p.plate] ?: continue
+                    updateEstimates(job) { it.copy(plates = it.plates + (p.plate.toString() to r)) }
+                }
             }
             // everything on one bed
-            if (q.combine?.possible == true && stillChoosing()) {
+            if (!big && q.combine?.possible == true && stillChoosing()) {
                 val sel = File(estDir, "all.3mf")
                 withContext(io) { Preprocess.selectPlates(input, sel, allPlates, full.printableAreaCentre) }
                 val res2 = runEstimate(job, sel, File(estDir, "combined"), mapping, heads, arrange = true, plates = listOf(1))
@@ -488,7 +514,7 @@ class LocalJobStore(
     }
 
     private suspend fun runEstimate(job: LJob, src: File, work: File, mapping: Map<Int, Int>, heads: List<Head>,
-                                    arrange: Boolean, plates: List<Int>): Map<Int, PlateEstimate> {
+                                    arrange: Boolean, plates: List<Int>, expected: Map<Int, Int>? = null): Map<Int, PlateEstimate> {
         while (queued.get() > 0) delay(1000)          // real jobs first
         return sliceLock.withLock {
             if (job.deleted) throw CancellationException("job deleted")
@@ -510,15 +536,15 @@ class LocalJobStore(
             } catch (e: SliceError) {
                 job.log("estimate slice failed (${if (arrange) "combined" else "separate"}): ${e.message}")
             }
-            val expected = if (!arrange) a.plateDetails.associate { it.plate to it.instances }
+            val expectedParts = expected ?: if (!arrange) a.plateDetails.associate { it.plate to it.instances }
             else mapOf(1 to a.plateDetails.sumOf { it.instances })
             val results = LinkedHashMap<Int, PlateEstimate>()
             for (n in plates) {
                 val g = File(out, "plate_$n.gcode")
                 if (!g.exists()) continue
                 val parts = withContext(io) { Preprocess.countParts(g) }
-                if (parts != null && parts < (expected[n] ?: 0)) {
-                    job.log("estimate for plate $n: slicer printed $parts of ${expected[n]} parts; ignored")
+                if (parts != null && parts < (expectedParts[n] ?: 0)) {
+                    job.log("estimate for plate $n: slicer printed $parts of ${expectedParts[n]} parts; ignored")
                     continue
                 }
                 val r = withContext(io) {
@@ -803,7 +829,8 @@ class LocalJobStore(
             job.restored = true
             jobs[job.id] = job
             if (job.state !in Job.TERMINAL_STATES) {
-                job.log("app restarted: analysing again")
+                job.log("app restarted: carrying on")
+                job.priorEstimates = pub.questions.firstOrNull { it.kind == Question.CHOOSE_PLATES }?.estimates
                 job.restored = false
                 job.questions = emptyList()
                 job.result = null

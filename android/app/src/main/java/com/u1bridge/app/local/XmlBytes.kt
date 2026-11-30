@@ -71,9 +71,9 @@ internal object XmlBytes {
             if (ok) { ze = quoteEnd(data, zs); ok = ze > zs }
             if (ok) {
                 if (n + 3 > out.size) out = out.copyOf(out.size * 2)
-                out[n++] = str(data, xs, xe).toDouble()
-                out[n++] = str(data, ys, ye).toDouble()
-                out[n++] = str(data, zs, ze).toDouble()
+                out[n++] = parseDouble(data, xs, xe)
+                out[n++] = parseDouble(data, ys, ye)
+                out[n++] = parseDouble(data, zs, ze)
                 i = indexOf(data, VERTEX, ze + 1)
             } else {
                 i = indexOf(data, VERTEX, i + 1)
@@ -83,6 +83,51 @@ internal object XmlBytes {
     }
 
     fun countTriangles(data: ByteArray): Int = count(data, TRIANGLE_SP)
+
+    private val POW10 = DoubleArray(23) { Math.pow(10.0, it.toDouble()) }
+
+    /**
+     * Decimal number in data[from, to), without creating a String. Uses the exact fast path
+     * (≤15 significant digits, |exponent| ≤ 22: one correctly rounded multiply/divide, the same
+     * result as String.toDouble) and falls back to String.toDouble for anything else.
+     */
+    fun parseDouble(data: ByteArray, from: Int, to: Int): Double {
+        var i = from
+        var neg = false
+        if (i < to && (data[i] == '-'.code.toByte() || data[i] == '+'.code.toByte())) { neg = data[i] == '-'.code.toByte(); i++ }
+        var mant = 0L
+        var digits = 0
+        var exp10 = 0
+        var sawDigit = false
+        while (i < to && data[i] in 0x30..0x39) {
+            sawDigit = true
+            if (digits > 0 || data[i] != 0x30.toByte()) { mant = mant * 10 + (data[i] - 0x30); digits++ }
+            i++
+        }
+        if (i < to && data[i] == '.'.code.toByte()) {
+            i++
+            while (i < to && data[i] in 0x30..0x39) {
+                sawDigit = true
+                if (digits > 0 || data[i] != 0x30.toByte()) { mant = mant * 10 + (data[i] - 0x30); digits++ }
+                exp10--
+                i++
+            }
+        }
+        if (i < to && (data[i] == 'e'.code.toByte() || data[i] == 'E'.code.toByte())) {
+            i++
+            var eneg = false
+            if (i < to && (data[i] == '-'.code.toByte() || data[i] == '+'.code.toByte())) { eneg = data[i] == '-'.code.toByte(); i++ }
+            var e = 0
+            val es = i
+            while (i < to && data[i] in 0x30..0x39 && e < 10000) { e = e * 10 + (data[i] - 0x30); i++ }
+            if (i == es) return str(data, from, to).toDouble()
+            exp10 += if (eneg) -e else e
+        }
+        if (!sawDigit || i != to || digits > 15 || exp10 < -22 || exp10 > 22) return str(data, from, to).toDouble()
+        var v = mant.toDouble()
+        v = if (exp10 >= 0) v * POW10[exp10] else v / POW10[-exp10]
+        return if (neg) -v else v
+    }
 
     private fun isHex(b: Byte): Boolean {
         val c = b.toInt().toChar()

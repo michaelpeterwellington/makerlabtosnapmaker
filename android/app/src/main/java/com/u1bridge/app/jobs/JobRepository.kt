@@ -52,6 +52,7 @@ class JobRepository(
     private val modelsDir = File(context.filesDir, "models").apply { mkdirs() }
     private val thumbsDir = File(context.filesDir, "thumbs").apply { mkdirs() }
     private val gcodeDir = File(context.filesDir, "gcode").apply { mkdirs() }
+    private val fetchingPreview = java.util.Collections.synchronizedSet(HashSet<String>())
     private val savingSliced = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     fun get(localId: String) = store.get(localId)
@@ -164,6 +165,19 @@ class JobRepository(
         if (firstPlate != null && j.platePreviewPath == null) {
             platePreviewOrNull(localId, firstPlate)?.let { p -> store.update(localId) { it.copy(platePreviewPath = p) } }
             j = store.get(localId) ?: return
+        }
+        // Single-plate projects never ask which plate to print, so fetch their plate picture here
+        // (once the project is read); otherwise the job shows colour dots until it is sliced.
+        if (firstPlate == null && j.platePreviewPath == null && j.thumbnailPath == null && job.analysis != null &&
+            job.state != Job.FAILED && fetchingPreview.add(localId)) {
+            val plate = j.plates?.firstOrNull() ?: 1
+            scope.launch {
+                try {
+                    platePreviewOrNull(localId, plate)?.let { p ->
+                        store.update(localId) { if (it.platePreviewPath == null) it.copy(platePreviewPath = p) else it }
+                    }
+                } finally { fetchingPreview.remove(localId) }
+            }
         }
         if (job.state == Job.SLICED && j.gcodePath == null) {
             try {

@@ -6,6 +6,7 @@ import kotlin.math.abs
 import kotlin.math.max
 
 /** A used palette entry of the project: {index, colour, type}. */
+@kotlinx.serialization.Serializable
 data class PaletteEntry(val index: Int, val colour: String, val type: String)
 
 data class PlanAssignment(

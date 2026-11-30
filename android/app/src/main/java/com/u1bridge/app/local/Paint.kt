@@ -44,6 +44,35 @@ object Paint {
         return out
     }
 
+    /** Like [states] but reads the hex value straight from data[from, to) into [out]. */
+    fun addStates(data: ByteArray, from: Int, to: Int, out: MutableSet<Int>) {
+        val n = to - from
+        fun nib(k: Int): Int {                     // k-th nibble from the END of the value
+            val c = data[to - 1 - k].toInt()
+            return when (c) { in 0x30..0x39 -> c - 0x30; in 0x41..0x46 -> c - 0x37; in 0x61..0x66 -> c - 0x57; else -> 0 }
+        }
+        var pos = 0
+        while (pos < n) {
+            var stack = 1
+            while (stack > 0 && pos < n) {
+                val code = nib(pos)
+                pos += 1
+                stack -= 1
+                val sides = code and 0b11
+                if (sides != 0) {
+                    stack += sides + 1
+                } else {
+                    var st = code shr 2
+                    if (st == 3) {
+                        st = if (pos < n) nib(pos) + 3 else 3
+                        pos += 1
+                    }
+                    out.add(st)
+                }
+            }
+        }
+    }
+
     /** Rewrite leaf states with mapping (state -> state). State 0 is never changed. */
     fun remap(s: String, mapping: Map<Int, Int>): String {
         val src = s.trim().toByteArray(Charsets.ISO_8859_1)
