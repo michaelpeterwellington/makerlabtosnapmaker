@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fake U1</title>
+<style>
+:root{--bg:#EEF1EF;--card:#fff;--ink:#17201C;--muted:#5E6B66;--line:#D4DBD7;--accent:#0B6E6A;--warn:#9A6200;--warn-soft:#F8EBCF}
+@media (prefers-color-scheme:dark){:root{--bg:#111715;--card:#1B2420;--ink:#E4EAE7;--muted:#97A59F;--line:#2B3632;--accent:#5CC4BC;--warn:#E9B65A;--warn-soft:#3A2D12}}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,sans-serif;padding:20px max(16px,4vw)}
+h1{font-size:22px;margin:0 0 4px} h2{font-size:15px;margin:0 0 10px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;margin-top:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;min-width:0}
+.head{display:grid;grid-template-columns:28px 1fr;gap:8px;align-items:center;padding:6px 0;border-top:1px solid var(--line)}
+.head:first-of-type{border-top:0}
+.head .ctl{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+input,select,button{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:4px 6px}
+input[type=color]{width:34px;height:28px;padding:0}
+button{cursor:pointer} button.primary{background:var(--accent);color:var(--card);border-color:var(--accent)}
+.bar{height:8px;background:var(--bg);border-radius:4px;overflow:hidden}.bar i{display:block;height:100%;background:var(--accent)}
+.muted{color:var(--muted)} .mono{font-family:ui-monospace,Menlo,monospace;font-size:12px}
+.ev{padding:3px 0;border-top:1px solid var(--line);word-break:break-word}.ev.warn{background:var(--warn-soft);color:var(--warn)}
+.files img{width:48px;height:48px;border-radius:6px;background:var(--bg);vertical-align:middle;margin-right:8px}
+#log{max-height:420px;overflow:auto}
+</style>
+</head>
+<body>
+<h1>Fake Snapmaker U1</h1>
+<p class="muted">Speaks the Moonraker calls U1 Bridge uses. Nothing moves and nothing heats; a print is a timer.
+  <label>API key (if FAKE_API_KEY is set) <input id="key" size="16" autocomplete="off"></label>
+  <button id="reset">Reset</button></p>
+<div class="grid">
+  <div class="card"><h2>Toolheads</h2><div id="heads"></div></div>
+  <div class="card"><h2>Current print</h2><div id="job" class="muted">Idle</div></div>
+  <div class="card files"><h2>Files on the printer</h2><div id="files" class="muted">None</div></div>
+  <div class="card"><h2>What the app did</h2><div id="log" class="mono"></div></div>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+let key=''; try{key=localStorage.getItem('fakeu1key')||''}catch(e){} $('key').value=key;
+$('key').addEventListener('change',e=>{key=e.target.value;try{localStorage.setItem('fakeu1key',key)}catch(_){}});
+const H=()=>key?{'X-Api-Key':key,'Content-Type':'application/json'}:{'Content-Type':'application/json'};
+const TYPES=['PLA','PETG','ABS','ASA','TPU','PA','PC','PVA'];
+let editing=false;
+function headsHtml(heads){
+  return heads.map((h,i)=>`<div class="head"><b>T${i}</b><div class="ctl">
+    <input type="color" value="#${h.color}" data-i="${i}" data-k="color" aria-label="T${i} colour">
+    <select data-i="${i}" data-k="type" aria-label="T${i} material">${TYPES.map(t=>`<option ${t===h.type?'selected':''}>${t}</option>`).join('')}</select>
+    <input size="7" value="${h.sub_type}" data-i="${i}" data-k="sub_type" aria-label="T${i} sub-type">
+    <input size="9" value="${h.vendor}" data-i="${i}" data-k="vendor" aria-label="T${i} vendor">
+    <label><input type="checkbox" ${h.exist?'checked':''} data-i="${i}" data-k="exist"> loaded</label>
+    <select data-i="${i}" data-k="nozzle" aria-label="T${i} nozzle">${[0.2,0.4,0.6,0.8].map(n=>`<option ${n===h.nozzle?'selected':''}>${n}</option>`).join('')}</select>
+  </div></div>`).join('');
+}
+$('heads').addEventListener('focusin',()=>editing=true);
+$('heads').addEventListener('focusout',()=>editing=false);
+$('heads').addEventListener('change',async e=>{
+  const t=e.target, i=t.dataset.i, k=t.dataset.k; if(i===undefined) return;
+  let v=t.type==='checkbox'?t.checked:t.value; if(k==='nozzle') v=parseFloat(v);
+  await fetch(`/fake/toolheads/${i}`,{method:'POST',headers:H(),body:JSON.stringify({[k]:v})});
+});
+$('reset').addEventListener('click',()=>fetch('/fake/reset',{method:'POST',headers:H()}));
+async function refresh(){
+  try{
+    const s=await (await fetch('/fake/state',{headers:H()})).json();
+    if(!editing) $('heads').innerHTML=headsHtml(s.heads);
+    const ps=s.print_stats, j=s.job;
+    $('job').innerHTML = j ? `<b>${j.filename}</b><div>${ps.state} · layer ${ps.info.current_layer}/${ps.info.total_layer} · started with <span class="mono">${j.method}</span></div>
+      <div class="bar" style="margin:8px 0"><i style="width:${(j.progress*100).toFixed(0)}%"></i></div>
+      <div class="muted">toolheads used: ${j.extruders_used.map((u,i)=>u?'T'+i:'').filter(Boolean).join(', ')||'none recorded'}</div>
+      <div class="btns" style="margin-top:8px"></div>` : 'Idle';
+    $('files').innerHTML = s.files.length ? s.files.map(f=>{const t=f.thumbnails.find(t=>t.width===48)||f.thumbnails[0];
+      return `<div style="padding:4px 0">${t?`<img src="/server/files/gcodes/${t.relative_path}" alt="">`:''}<span>${f.filename}</span> <span class="muted">${(f.size/1e6).toFixed(1)} MB · ${Math.round(f.estimated_time/60)} min</span></div>`}).join('') : 'None';
+    const ev=await (await fetch('/fake/events',{headers:H()})).json();
+    $('log').innerHTML = ev.events.slice().reverse().map(e=>`<div class="ev ${e.level==='warn'?'warn':''}">${e.ts} ${e.kind}: ${e.detail.replace(/</g,'&lt;')}</div>`).join('');
+  }catch(e){ $('job').textContent='Not reachable (check the API key).'; }
+}
+refresh(); setInterval(refresh,1500);
+</script>
+</body>
+</html>

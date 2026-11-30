@@ -1,0 +1,47 @@
+Phone engine: give GCodeProcessorResult a move assignment so G-code export moves the processor
+result instead of copying millions of preview vertices (peak memory; output unchanged).
+
+diff -ru a/src/libslic3r/GCode/GCodeProcessor.hpp b/src/libslic3r/GCode/GCodeProcessor.hpp
+--- a/src/libslic3r/GCode/GCodeProcessor.hpp	2026-11-30 10:53:34
++++ b/src/libslic3r/GCode/GCodeProcessor.hpp	2026-11-30 10:53:34
+@@ -270,6 +270,40 @@
+ #endif
+             return *this;
+         }
++        // U1 phone engine: a real move assignment. Without it, GCode::do_export's
++        // `*result = std::move(m_processor.extract_result())` falls back to the copy above and
++        // duplicates every preview vertex, which runs a phone out of memory on long prints.
++        GCodeProcessorResult& operator=(GCodeProcessorResult &&other)
++        {
++            filename = std::move(other.filename);
++            id = std::move(other.id);
++            moves = std::move(other.moves);
++            lines_ends = std::move(other.lines_ends);
++            printable_area = std::move(other.printable_area);
++            bed_exclude_area = std::move(other.bed_exclude_area);
++            toolpath_outside = std::move(other.toolpath_outside);
++            label_object_enabled = std::move(other.label_object_enabled);
++            long_retraction_when_cut = std::move(other.long_retraction_when_cut);
++            timelapse_warning_code = std::move(other.timelapse_warning_code);
++            printable_height = std::move(other.printable_height);
++            settings_ids = std::move(other.settings_ids);
++            extruders_count = std::move(other.extruders_count);
++            extruder_colors = std::move(other.extruder_colors);
++            filament_diameters = std::move(other.filament_diameters);
++            filament_densities = std::move(other.filament_densities);
++            filament_costs = std::move(other.filament_costs);
++            print_statistics = std::move(other.print_statistics);
++            custom_gcode_per_print_z = std::move(other.custom_gcode_per_print_z);
++            spiral_vase_layers = std::move(other.spiral_vase_layers);
++            layer_endpoints = std::move(other.layer_endpoints);
++            warnings = std::move(other.warnings);
++            bed_type = std::move(other.bed_type);
++            bed_match_result = std::move(other.bed_match_result);
++#if ENABLE_GCODE_VIEWER_STATISTICS
++            time = std::move(other.time);
++#endif
++            return *this;
++        }
+         void  lock() const { result_mutex.lock(); }
+         void  unlock() const { result_mutex.unlock(); }
+     };

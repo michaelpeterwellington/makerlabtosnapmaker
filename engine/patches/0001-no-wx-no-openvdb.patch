@@ -1,0 +1,99 @@
+Phone engine: drop the GUI-only wxColour helpers and the OpenVDB-backed SLA hollowing.
+Both are unused by FFF slicing; drain-hole geometry is kept.
+
+diff -ru a/src/libslic3r/SLA/Hollowing.cpp b/src/libslic3r/SLA/Hollowing.cpp
+--- a/src/libslic3r/SLA/Hollowing.cpp	2026-11-30 10:28:36
++++ b/src/libslic3r/SLA/Hollowing.cpp	2026-11-30 10:28:52
+@@ -1,7 +1,9 @@
+ #include <functional>
+ #include <optional>
+ 
++#ifndef U1_PHONE_ENGINE
+ #include <libslic3r/OpenVDBUtils.hpp>
++#endif
+ #include <libslic3r/TriangleMesh.hpp>
+ #include <libslic3r/TriangleMeshSlicer.hpp>
+ #include <libslic3r/SLA/Hollowing.hpp>
+@@ -22,8 +24,23 @@
+ namespace Slic3r {
+ namespace sla {
+ 
++#ifdef U1_PHONE_ENGINE
++// U1 Bridge phone engine: no OpenVDB, so SLA hollowing is unavailable (FFF slicing never uses it).
+ struct Interior {
+     indexed_triangle_set mesh;
++};
++
++void InteriorDeleter::operator()(Interior *p) { delete p; }
++indexed_triangle_set &get_mesh(Interior &interior) { return interior.mesh; }
++const indexed_triangle_set &get_mesh(const Interior &interior) { return interior.mesh; }
++
++InteriorPtr generate_interior(const TriangleMesh &, const HollowingConfig &, const JobController &)
++{
++    return {};
++}
++#else
++struct Interior {
++    indexed_triangle_set mesh;
+     openvdb::FloatGrid::Ptr gridptr;
+     mutable std::optional<openvdb::FloatGrid::ConstAccessor> accessor;
+ 
+@@ -147,6 +164,8 @@
+     return interior;
+ }
+ 
++#endif // U1_PHONE_ENGINE
++
+ indexed_triangle_set DrainHole::to_mesh() const
+ {
+     auto r = double(radius);
+@@ -301,6 +320,15 @@
+         obj_slices[i] = diff_ex(obj_slices[i], hole_slices[i]);
+ }
+ 
++#ifdef U1_PHONE_ENGINE
++void hollow_mesh(TriangleMesh &, const HollowingConfig &, int) {}
++void hollow_mesh(TriangleMesh &mesh, const Interior &interior, int)
++{
++    if (!mesh.empty() && !interior.mesh.empty()) mesh.merge(TriangleMesh{interior.mesh});
++}
++double get_distance(const Vec3f &, const Interior &) { return std::numeric_limits<double>::max(); }
++void remove_inside_triangles(TriangleMesh &, const Interior &, const std::vector<bool> &) {}
++#else
+ void hollow_mesh(TriangleMesh &mesh, const HollowingConfig &cfg, int flags)
+ {
+     InteriorPtr interior = generate_interior(mesh, cfg, JobController{});
+@@ -559,5 +587,7 @@
+     mesh = TriangleMesh{mesh.its};
+     //FIXME do we want to repair the mesh? Are there duplicate vertices or flipped triangles?
+ }
++
++#endif // U1_PHONE_ENGINE
+ 
+ }} // namespace Slic3r::sla
+diff -ru a/src/slic3r/Utils/ColorSpaceConvert.cpp b/src/slic3r/Utils/ColorSpaceConvert.cpp
+--- a/src/slic3r/Utils/ColorSpaceConvert.cpp	2026-11-30 10:28:36
++++ b/src/slic3r/Utils/ColorSpaceConvert.cpp	2026-11-30 10:28:52
+@@ -2,7 +2,9 @@
+ 
+ #include <algorithm>
+ #include <boost/algorithm/string.hpp>
++#ifndef U1_PHONE_ENGINE
+ #include <wx/colordlg.h>
++#endif
+ #include <cmath>
+ 
+ const static float param_13 = 1.0f / 3.0f;
+@@ -236,6 +238,7 @@
+     return std::sqrt(std::pow((l1 - l2), 2) + std::pow((a1 - a2), 2) + std::pow((b1 - b2), 2));
+ }
+ 
++#ifndef U1_PHONE_ENGINE
+ std::string color_to_string(const wxColour &color)
+ {
+     std::string str = std::to_string(color.Red()) + "," + std::to_string(color.Green()) + "," + std::to_string(color.Blue()) + "," + std::to_string(color.Alpha());
+@@ -252,3 +255,4 @@
+     }
+     return color;
+ };
++#endif // U1_PHONE_ENGINE

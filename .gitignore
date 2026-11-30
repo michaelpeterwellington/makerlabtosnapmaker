@@ -1,0 +1,29 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+out/
+*.AppImage
+*.3mf
+*.gcode
+.DS_Store
+# Android
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+android/.idea/
+*.apk
+*.keystore
+*.jks
+# secrets
+.env
+*.env
+
+# Build outputs to share (APK, fake printer zip): attach to a release instead
+dist/
+android/.kotlin/
+.idea/
+
+# Snapmaker's U1 profiles: fetched from the official release by engine/scripts/fetch_profiles.sh
+android/app/src/main/assets/engine/resources/

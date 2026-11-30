@@ -1,0 +1,15 @@
+// Tailscale access policy for U1 Bridge (paste into the admin console: Access controls).
+// Only your own devices can reach the printer, and only on the ports the app and Fluidd use.
+// Replace you@example.com with your Tailscale login.
+{
+  "tagOwners": {
+    "tag:printer": ["you@example.com"],
+  },
+  "grants": [
+    // your phone/laptop -> printer: Moonraker (7125) and the web UI (80)
+    {"src": ["you@example.com"], "dst": ["tag:printer"], "ip": ["tcp:7125", "tcp:80", "tcp:22"]},
+    // your devices can reach each other as normal
+    {"src": ["you@example.com"], "dst": ["you@example.com"], "ip": ["*"]},
+  ],
+  // The printer itself needs no outbound access to your other devices.
+}

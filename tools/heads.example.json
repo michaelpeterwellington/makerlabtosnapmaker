@@ -1,0 +1,15 @@
+{
+  "print_task_config": {
+    "filament_vendor": ["Snapmaker", "Snapmaker", "Snapmaker", "Generic"],
+    "filament_type": ["PLA", "PLA", "PLA", "PLA"],
+    "filament_sub_type": ["Basic", "Matte", "Basic", "NONE"],
+    "filament_color_rgba": ["F2F2EEFF", "C3322AFF", "1C1C1CFF", "2E5F35FF"],
+    "filament_exist": [true, true, true, true]
+  },
+  "extruders": [
+    {"nozzle_diameter": 0.4, "nozzle_volume_type": "standard"},
+    {"nozzle_diameter": 0.4, "nozzle_volume_type": "standard"},
+    {"nozzle_diameter": 0.4, "nozzle_volume_type": "standard"},
+    {"nozzle_diameter": 0.4, "nozzle_volume_type": "standard"}
+  ]
+}
